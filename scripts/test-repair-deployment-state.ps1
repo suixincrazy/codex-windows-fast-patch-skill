@@ -42,6 +42,17 @@ function New-FixtureState {
     -SessionId $currentProcess.SessionId -OutputRoot $resolvedOutputRoot -TranscriptPath $transcriptPath
 }
 $state = New-FixtureState
+$stagedSource = New-RepairDeploymentState -SourcePackage $source -InstallerProcess $currentProcess -UserSid $sid `
+  -SessionId $currentProcess.SessionId -OutputRoot $resolvedOutputRoot -TranscriptPath $transcriptPath `
+  -TargetVersion ([version]'26.1209.2434.0')
+Assert ($stagedSource.targetVersion -ceq '26.1209.2434.0' -and
+  $stagedSource.targetPackageFullName -ceq 'OpenAI.Codex_26.1209.2434.0_x64__test') `
+  'an explicitly selected staged source determines the deployment checkpoint identity'
+Assert-Throws {
+  New-RepairDeploymentState -SourcePackage $source -InstallerProcess $currentProcess -UserSid $sid `
+    -SessionId $currentProcess.SessionId -OutputRoot $resolvedOutputRoot -TranscriptPath $transcriptPath `
+    -TargetVersion ([version]'26.1016.8120.0')
+} 'deployment target must remain higher than the registered source package'
 Write-RepairDeploymentState -Path $statePath -State $state
 $read = Read-RepairDeploymentState $statePath
 Assert ($read.targetPackageFullName -ceq $target.PackageFullName) 'target identity uses exactly one revision increment'
@@ -162,12 +173,13 @@ Assert ($errors.Count -eq 0) 'runner AST parses'
 $save = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Save-RepairCheckpoint' }, $true)
 Invoke-Expression $save.Extent.Text
 $mainTry = $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] } | Select-Object -Last 1
-$tail = @($mainTry.Body.Statements | Where-Object { $_.Extent.StartOffset -ge ($mainTry.Body.Statements | Where-Object { $_.Extent.Text -eq '$cliPath = Get-CodexCli' }).Extent.StartOffset })
+$tailStart = $mainTry.Body.Statements | Where-Object { $_.Extent.Text.StartsWith('$script:RepairDeploymentState.recoveryPackageFullName =') }
+Assert ($null -ne $tailStart) 'pre-deployment state assignment found'
+$tail = @($mainTry.Body.Statements | Where-Object { $_.Extent.StartOffset -ge $tailStart.Extent.StartOffset })
 Assert ($tail.Count -gt 10) 'real transaction and cleanup statements extracted'
 $transaction = [scriptblock]::Create('try {' + [Environment]::NewLine + (($tail | ForEach-Object { $_.Extent.Text }) -join [Environment]::NewLine) + [Environment]::NewLine + '} catch ' + $mainTry.CatchClauses[0].Body.Extent.Text)
 function Write-Log([string]$Message) { $script:messages += $Message }
-function Get-CodexCli { 'fixture-cli' }
-function Start-AndValidateCodex { param($Package, $PatchedVersion, $CliPath) $script:validationCalls++ }
+function Start-AndValidateCodex { param($Package, $PatchedVersion) $script:validationCalls++ }
 function Invoke-RecoverableMsixInstall {
   param($MsixPath, $RecoveryMsixPath, $ValidateInstalledPackage, $PackageName)
   $script:transactionCalls++
