@@ -2816,6 +2816,14 @@ function Get-SplitProxyProfile {
       PatchedHost = '0432A30CA400C0F2CCF62CEDB0F7464D04F77784971151295446DE05071A0B4E'
       Webview = '89BEE22FAC860B7A7787EFC288BFEC858D3CAF77169564DD3026C7862768825D'
     }
+    @{
+      Version = '26.1212.2500.0'
+      Original = '1624E6648E2C1101286BB260797BCF1C6F7253DA3313234D5B221474B0E01608'
+      Patched = '860AD337A2A92B767FE460A3771A1FBB7245A5765954C5EDCB000D257CB535B2'
+      OriginalHost = '03813C47C06889AD011D1F388A33DC16AA9B1013230A440CBA0F3258E1575BD9'
+      PatchedHost = '98B5B115C8D039525B055595DC94E2F8B7D6DBCA255A2BFF82A017F91CCD2A1E'
+      Webview = '825A89CDFADFCFF02B55AFCB20C02E34811DF5FAE83BCD4024F3335B729C9B13'
+    }
   )
   $webview = Join-Path $AppRoot 'resources\webview.asar'
   $appHash = (Get-FileHash -LiteralPath (Join-Path $AppRoot 'resources\app.asar') -Algorithm SHA256 -ErrorAction Stop).Hash
@@ -2869,7 +2877,7 @@ function Invoke-PatchAppAsar {
   } elseif (Test-Path -LiteralPath $webviewAsarPath -PathType Leaf) {
     $splitExtract = Invoke-NodePatcher $nodePath (Join-Path $PSScriptRoot 'split-desktop-asar.cjs') @('extract', $webviewAsarPath, $extractDir)
     Write-Log "Split webview ASAR extraction: $splitExtract"
-    $splitModelAsset = @('400187.de32c73eb7.js', '400187.2ef54b8a93.js', '710843.f4148803f3.js', '448563.36528c8104.js', '448563.6989a96064.js', '448563.52dbe3f1e8.js') |
+    $splitModelAsset = @('400187.de32c73eb7.js', '400187.2ef54b8a93.js', '710843.f4148803f3.js', '448563.36528c8104.js', '448563.6989a96064.js', '448563.52dbe3f1e8.js', '785732.4ce485c45f.js') |
       Where-Object { Test-Path -LiteralPath (Join-Path $extractDir ('webview\assets\async\' + $_)) -PathType Leaf }
     if (@($splitModelAsset).Count -ne 1) {
       Fail 'Unsupported split webview ASAR layout'
@@ -2984,7 +2992,7 @@ function Invoke-PatchAppAsar {
     return $true
   }
 
-  $modernModelAsset = @('24191.589dcc9878.js', '24191.dc3ed2d869.js', '182735.e33af7cdca.js', '182735.bb2cb0d2af.js', '182735.7f13786b92.js', '739301.37a39f26d6.js', '400187.de32c73eb7.js', '400187.2ef54b8a93.js', '710843.f4148803f3.js', '448563.36528c8104.js', '448563.6989a96064.js', '448563.52dbe3f1e8.js') |
+  $modernModelAsset = @('24191.589dcc9878.js', '24191.dc3ed2d869.js', '182735.e33af7cdca.js', '182735.bb2cb0d2af.js', '182735.7f13786b92.js', '739301.37a39f26d6.js', '400187.de32c73eb7.js', '400187.2ef54b8a93.js', '710843.f4148803f3.js', '448563.36528c8104.js', '448563.6989a96064.js', '448563.52dbe3f1e8.js', '785732.4ce485c45f.js') |
     ForEach-Object { Join-Path $extractDir "webview\assets\async\$_" } |
     Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
   if (($OnlyModelExperience -or $OnlyBundledMarketplaceCopy) -and $modernModelAsset) {
@@ -3237,7 +3245,7 @@ function Invoke-PatchAppAsar {
     return $true
   }
 
-  $modernAsset = @('24191.589dcc9878.js', '24191.dc3ed2d869.js', '182735.e33af7cdca.js', '182735.bb2cb0d2af.js', '182735.7f13786b92.js', '739301.37a39f26d6.js', '400187.de32c73eb7.js', '400187.2ef54b8a93.js', '710843.f4148803f3.js', '448563.36528c8104.js', '448563.6989a96064.js', '448563.52dbe3f1e8.js') |
+  $modernAsset = @('24191.589dcc9878.js', '24191.dc3ed2d869.js', '182735.e33af7cdca.js', '182735.bb2cb0d2af.js', '182735.7f13786b92.js', '739301.37a39f26d6.js', '400187.de32c73eb7.js', '400187.2ef54b8a93.js', '710843.f4148803f3.js', '448563.36528c8104.js', '448563.6989a96064.js', '448563.52dbe3f1e8.js', '785732.4ce485c45f.js') |
     ForEach-Object { Join-Path $extractDir "webview\assets\async\$_" } |
     Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
   if ($modernAsset) {
