@@ -476,7 +476,7 @@ function Copy-RecoveryPackageLayout {
     [string]$DestinationRoot
   )
   New-Item -ItemType Directory -Force -Path $DestinationRoot | Out-Null
-  & robocopy.exe $SourceRoot $DestinationRoot /E /COPY:DAT /DCOPY:DAT /XJ /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+  & robocopy.exe $SourceRoot $DestinationRoot /E /J /COPY:DAT /DCOPY:DAT /XJ /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
   if ($LASTEXITCODE -gt 7) {
     throw "Recovery package copy failed with robocopy exit code $LASTEXITCODE"
   }
@@ -486,13 +486,7 @@ function Copy-RecoveryPackageLayout {
       Remove-Item -LiteralPath $path -Force
     }
   }
-  $sourceAsar = Join-Path $SourceRoot 'app\resources\app.asar'
-  $recoveryAsar = Join-Path $DestinationRoot 'app\resources\app.asar'
-  if (-not (Test-Path -LiteralPath $recoveryAsar -PathType Leaf) -or
-      (Get-FileHash -LiteralPath $sourceAsar -Algorithm SHA256).Hash -cne
-      (Get-FileHash -LiteralPath $recoveryAsar -Algorithm SHA256).Hash) {
-    throw 'The recovery package does not preserve the original app.asar bytes.'
-  }
+  Assert-DesktopArchiveCopy $SourceRoot $DestinationRoot
 }
 
 function Test-CodeSigningCertificate {
@@ -834,7 +828,12 @@ function Start-AndValidateCodex {
     $process = Wait-InstalledAppxDesktopProcess -Executable $entry.Executable -ProcessName $entry.ProcessName -StableSeconds 4
     Write-Log "Codex process start verified: pid=$($process.Id) version=$($Package.Version) aumid=$appUserModelId"
     if ([version]$Package.Version -eq $PatchedVersion) {
-      $null = Test-ModelListFastTiers -CliPath (Get-RegisteredCodexModelCli $Package)
+      if ([string]$Package.Version -match '^26\.(1212\.4238|1215\.(?:4371|5372))\.\d+$') {
+        $fast = Test-DesktopFastReplay -Package $Package
+        Write-Log "Installed Desktop Fast replay: model=$($fast.model) ui=6 requests=$($fast.desktopFast.requests) explicitFast=priority"
+      } else {
+        $null = Test-ModelListFastTiers -CliPath (Get-RegisteredCodexModelCli $Package)
+      }
       Wait-DesktopRuntimeExtraction -Package $Package -TimeoutSeconds 90
       Test-ComputerUseStrictVerification
     }
@@ -1052,6 +1051,12 @@ try {
   $patchedPayload = Test-MsixPayload -Path $patchedMsix
   Write-Log "patched package payload verified: version=$($patchedInfo.Version) files=$($patchedPayload.Files) blocks=$($patchedPayload.Blocks)"
 
+  if ($patchSourcePackageVersion.ToString(3) -in @('26.1212.4238','26.1215.4371','26.1215.5372')) {
+    # Catch an incompatible provider or a resumed V2 build before closing Desktop.
+    $webview = Join-Path (Split-Path -Parent $stagedAsar) 'webview.asar'
+    $fast = Test-DesktopFastReplay -Package $patchSourcePackage -WebviewPath $webview
+    Write-Log "Staged Desktop Fast replay: model=$($fast.model) ui=6 requests=$($fast.desktopFast.requests) explicitFast=priority"
+  }
   $recoveryRoot = Join-Path $resolvedOutputRoot 'recovery-package'
   if ($ResumePreparedBuild) {
     Remove-PreparedRecoveryArtifacts -OutputRoot $resolvedOutputRoot -SentinelId $sentinelId
@@ -1063,7 +1068,7 @@ try {
   $recoveryMsix = Join-Path $resolvedOutputRoot 'codex-original-content-recovery.msix'
   $makeAppx = Find-SdkTool 'makeappx.exe'
   $signTool = Find-SdkTool 'signtool.exe'
-  & $makeAppx pack /d $recoveryRoot /p $recoveryMsix /o
+  & $makeAppx pack /d $recoveryRoot /p $recoveryMsix /o /ml 1610612736
   if ($LASTEXITCODE -ne 0) { throw "Recovery package packing failed with exit code $LASTEXITCODE" }
   $publisher = (Get-MsixManifestInfo $patchedMsix).Publisher
   $certificate = Get-CodeSigningCertificate $publisher

@@ -251,8 +251,21 @@ const desktop2612122500Projects = require('./project-2612122500-profiles.json');
 profiles.push(...desktop2612122500Projects);
 const desktop2612152850Projects = require('./project-2612152850-profiles.json');
 profiles.push(...desktop2612152850Projects);
+const desktop2612154371Projects = require('./project-2612154371-profiles.json');
+profiles.push(...desktop2612154371Projects);
+
+const desktop2612155372Projects = require('./project-2612155372-profiles.json');
+profiles.push(...desktop2612155372Projects);
 
 function selectProfiles(hasFile) {
+  if (desktop2612155372Projects.slice(0, 2).some(profile => hasFile(relativePath(profile)))) {
+    if (!desktop2612155372Projects.every(profile => hasFile(relativePath(profile)))) throw new Error('Expected one complete project/archive layout');
+    return desktop2612155372Projects;
+  }
+  if (desktop2612154371Projects.slice(0, 2).some(profile => hasFile(relativePath(profile)))) {
+    if (!desktop2612154371Projects.every(profile => hasFile(relativePath(profile)))) throw new Error('Expected one complete project/archive layout');
+    return desktop2612154371Projects;
+  }
   if (desktop2612152850Projects.slice(0, 2).some(profile => hasFile(relativePath(profile)))) {
     if (!desktop2612152850Projects.every(profile => hasFile(relativePath(profile)))) throw new Error('Expected one complete project/archive layout');
     return desktop2612152850Projects;
@@ -327,6 +340,8 @@ function transform(source, profile) {
     candidates.push(...require('./desktop-2612095187-profiles.json').files);
     candidates.push(...require('./desktop-2612122500-profiles.json').files);
     candidates.push(...require('./desktop-2612152850-profiles.json').files);
+    candidates.push(...require('./desktop-2612154371-profiles.json').files);
+    candidates.push(...require('./patch-desktop-261029.cjs').layouts().find(layout => layout.version === '26.1215.5372.0').files);
     const desktop = candidates.find(entry => entry.file === relativePath(profile) && profile.sha256.includes(entry.sha256));
     if (desktop) {
       for (const edits of [desktop.edits, desktop.edits.filter(edit => !edit.kind?.startsWith('startup-'))]) {

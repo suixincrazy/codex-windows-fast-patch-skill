@@ -11,30 +11,14 @@ function Get-RepairModelInventory {
   if (-not $nodePath -or -not (Test-Path -LiteralPath $nodePath -PathType Leaf) -or $nodePath -match '(?i)[\\/]WindowsApps[\\/]') {
     $nodePath = (Get-Command node.exe -ErrorAction Stop | Select-Object -First 1).Source
   }
-  $effectiveCliPath = $CliPath
-  $copiedCliPath = $null
-  if ($CliPath -match '(?i)[\\/]WindowsApps[\\/]') {
-    $copiedCliPath = Join-Path ([IO.Path]::GetTempPath()) ('codex-inventory-cli-' + [guid]::NewGuid().ToString('N') + '.exe')
-    [IO.File]::Copy($CliPath, $copiedCliPath, $true)
-    $srcHash = (Get-FileHash -LiteralPath $CliPath -Algorithm SHA256).Hash
-    $dstHash = (Get-FileHash -LiteralPath $copiedCliPath -Algorithm SHA256).Hash
-    if ($srcHash -cne $dstHash) {
-      if ([IO.File]::Exists($copiedCliPath)) { [IO.File]::Delete($copiedCliPath) }
-      throw "Temporary CLI copy hash mismatch for model inventory probe: $CliPath"
-    }
-    $effectiveCliPath = $copiedCliPath
-  }
   $probe = Join-Path (Split-Path -Parent $PSScriptRoot) 'probe-repair-models.cjs'
   $previousPreference = $ErrorActionPreference
   try {
     $ErrorActionPreference = 'Continue'
-    $output = @(& $nodePath $probe $effectiveCliPath 2>&1)
+    $output = @(Invoke-DesktopModelProbe -NodePath $nodePath -Probe $probe -CliPath $CliPath 2>&1)
     $probeExit = $LASTEXITCODE
   } finally {
     $ErrorActionPreference = $previousPreference
-    if ($copiedCliPath -and [IO.File]::Exists($copiedCliPath)) {
-      [IO.File]::Delete($copiedCliPath)
-    }
   }
   if ($probeExit -ne 0) { throw 'Cannot read the active model catalog; no old model defaults were substituted. Pass explicit CustomModels or fix model/list.' }
   $inventory = ($output -join '') | ConvertFrom-Json -ErrorAction Stop

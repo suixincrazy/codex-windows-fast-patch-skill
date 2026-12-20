@@ -2,6 +2,9 @@
 
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
 const {EventEmitter} = require('node:events');
 const {spawnSync} = require('node:child_process');
 const desktop = require('./patch-desktop-261029.cjs');
@@ -9,10 +12,11 @@ const heartbeat = require('./patch-thread-automations.cjs');
 const {patchSource} = require('./patch-node-repl-proxy-env.cjs');
 
 const root = process.argv[2];
-assert(root, 'Pass the extracted original 26.1215.2850.0 Desktop archives');
+assert(root, 'Pass the extracted original 26.1215.2850.0, 26.1215.4371.0 or 26.1215.5372.0 Desktop archives');
 const models = ['fixture-model'];
 const plan = desktop.planFiles(root, models);
-assert.equal(plan.version, '26.1215.2850.0');
+assert(['26.1215.2850.0', '26.1215.4371.0', '26.1215.5372.0'].includes(plan.version));
+const current = plan.version !== '26.1215.2850.0';
 assert.equal(plan.targets.length, 18);
 assert.equal(plan.native.length, 5);
 const layout = desktop.layouts().find(p => p.version === plan.version);
@@ -56,7 +60,7 @@ function checkSharedHost(target) {
     assert.throws(() => heartbeat.transform(value + '\n// drift'), /Unsupported/);
   }
   const host = target.source;
-  assert(host.includes('e0z().warning("Failed to reload crashed window"'));
+  assert(host.includes((current ? 'e1m' : 'e0z') + '().warning("Failed to reload crashed window"'));
   const start = host.indexOf('installWebContentsDiagnostics(e,t){');
   const end = host.indexOf('maybeRecoverFromRendererCrash(e,t){', start);
   assert(start >= 0 && end > start);
@@ -65,7 +69,7 @@ function checkSharedHost(target) {
     const logs = [], fatals = [], messages = [], contents = new EventEmitter();
     contents.id = 2;
     const manager = evaluate('({' + host.slice(start, end) + '})', {
-      e0z: () => ({warning: (...args) => logs.push(args)}), da: value => value, hX: value => value});
+      [current ? 'e1m' : 'e0z']: () => ({warning: (...args) => logs.push(args)}), da: value => value, [current ? 'hZ' : 'hX']: value => value});
     Object.assign(manager, {options: {errorReporter: {reportFatal: value => fatals.push(value)}},
       appQuitting: quitting, appBadgeCounts: new Map(), rendererRecoveryAttempts: new Set(),
       readyWebContentsIds: new Set([2]), maybeRecoverFromRendererCrash: () => true,
@@ -83,15 +87,27 @@ function checkSharedHost(target) {
 async function main() {
   for (const target of plan.targets) {
     const profile = layout.files.find(p => p.file === target.file);
-    const syntax = spawnSync(process.execPath, ['--check', '--input-type=module'],
-      {input: target.source, encoding: 'utf8', windowsHide: true});
-    assert.equal(syntax.status, 0, syntax.stderr?.slice(-1200));
+    // Check the same bytes as the package dispatcher, without piping multi-MiB chunks via stdin.
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-syntax-'));
+    const file = path.join(scratch, 'check.mjs');
+    try {
+      fs.writeFileSync(file, target.source, {flag: 'wx'});
+      const syntax = spawnSync(process.execPath, ['--check', file], {encoding: 'utf8', windowsHide: true});
+      assert.equal(syntax.status, 0, target.file + ': ' + syntax.stderr?.slice(-1200));
+    } finally {
+      fs.rmSync(file, {force: true});
+      fs.rmdirSync(scratch);
+    }
     assert.equal(desktop.transform(target.source, profile, models).status, 'already-patched');
     assert.equal(desktop.transform(target.source, profile, models, 'model-experience').source, target.source);
     assert.throws(() => desktop.transform(target.input + '\n// drift', profile, models), /Unsupported/);
-    if (profile.proxyOnly) {
-      const proxy = patchSource(target.input).source;
-      assert.equal(desktop.transform(proxy, profile, models).source, target.source);
+    if (target.kinds.includes('proxy-env')) {
+      assert(profile.proxyOnly, 'Missing pinned proxy-only bootstrap');
+      const proxy = patchSource(target.input);
+      assert.equal(proxy.status, 'patched');
+      assert.equal(desktop.restore(proxy.source, profile), target.input);
+      assert.equal(desktop.transform(proxy.source, profile, models).source, target.source);
+      assert.throws(() => desktop.restore(proxy.source + '\n// drift', profile), /Unsupported/);
     }
     for (const {kind, after} of profile.edits) {
       if (kind === 'fast-request') await checkRequest(profile.localFast ? target.input.replace(profile.edits[0].before, after) : target.source);
@@ -118,9 +134,11 @@ async function main() {
       }
     }
   }
+  const replay = current ?
+    await require('./test-desktop-fast-replay.cjs').checkReplay(plan, layout, root, models) : undefined;
   const localFast = layout.files.some(p => p.localFast) ?
     await require('./test-desktop-local-fast.cjs').checkLocalGates(layout.version, root) : undefined;
-  console.log(JSON.stringify({version: plan.version, localFast, files: plan.targets.length, native: plan.native.length,
+  console.log(JSON.stringify({version: plan.version, replay, localFast, files: plan.targets.length, native: plan.native.length,
     fastRequest: count('fast-request'), fastUi: count('fast-ui'), sharedHost: true}));
 }
 main().catch(error => { console.error(error.stack?.slice(-1600) ?? error.message); process.exitCode = 1; });
