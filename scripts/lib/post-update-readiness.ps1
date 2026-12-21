@@ -8,18 +8,14 @@ function Get-RepairModelInventory {
     $CliPath = Get-RegisteredCodexModelCli $package
     $nodePath = (Get-RegisteredDesktopRuntimePaths $package).Node
   }
-  if (-not $nodePath -or -not (Test-Path -LiteralPath $nodePath -PathType Leaf) -or $nodePath -match '(?i)[\\/]WindowsApps[\\/]') {
-    $nodePath = (Get-Command node.exe -ErrorAction Stop | Select-Object -First 1).Source
-  }
+  $nodePath = Resolve-DesktopProbeNode -PackageNode $nodePath
   $probe = Join-Path (Split-Path -Parent $PSScriptRoot) 'probe-repair-models.cjs'
   $previousPreference = $ErrorActionPreference
   try {
     $ErrorActionPreference = 'Continue'
     $output = @(Invoke-DesktopModelProbe -NodePath $nodePath -Probe $probe -CliPath $CliPath 2>&1)
     $probeExit = $LASTEXITCODE
-  } finally {
-    $ErrorActionPreference = $previousPreference
-  }
+  } finally { $ErrorActionPreference = $previousPreference }
   if ($probeExit -ne 0) { throw 'Cannot read the active model catalog; no old model defaults were substituted. Pass explicit CustomModels or fix model/list.' }
   $inventory = ($output -join '') | ConvertFrom-Json -ErrorAction Stop
   if (-not $inventory.defaultModel -or @($inventory.customModels).Count -eq 0) { throw 'Invalid active model inventory.' }

@@ -72,6 +72,8 @@ If a removed plugin or marketplace leaves stale `[plugins."..."]` or `[hooks.sta
 
 For split Desktop 26.1215.5372.0, use the full or model-only dry run and run `test-desktop-2612152850.cjs` against original assets. `verify-desktop-fast-5372.cjs` checks six UI and seven request paths with the selected provider. Check both ASAR copies before packing. The project/archive repair remains opt-in and scheduled follow-ups use the shipped instructions. For Chrome 26.1215.41732, verify the matching manifest-only host separately.
 
+Desktop 26.1215.8310.0 uses the 5372 layout with one separately pinned model asset. Use full or model-only DryRun with the live catalog, run `test-desktop-2612152850.cjs` on original assets, and check `verify-desktop-fast-8310.cjs` before and after installation. Verify Chrome 26.1215.61830 separately. The project and native scheduling assets are unchanged.
+
 ## Config Backup Rule
 
 Before any action that can modify, regenerate, or overwrite `$env:USERPROFILE\.codex\config.toml`, create one timestamped backup of the current file for the task. This applies whether the agent uses bundled scripts, writes TOML manually, runs another helper, registers a marketplace, changes MCP servers, or repairs Computer Use.
