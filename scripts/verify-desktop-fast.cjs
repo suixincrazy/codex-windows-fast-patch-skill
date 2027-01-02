@@ -43,6 +43,10 @@ const builds = {
 // These builds ship the same pinned rules, network modules and Fast contracts.
 builds['26.1218.6710.0'] = builds['26.1218.5643.0'];
 builds['26.1218.14179.0'] = builds['26.1218.5643.0'];
+builds['26.1218.20922.0'] = {
+  ...builds['26.1218.5643.0'],
+  rules: ['446058.0302205d55.js', '2151f558058adfe52daba972662540a3e8ddc42136c52fccf0bf783b4cd02818'],
+};
 for (const {version} of desktop.routingLayouts) builds[version] = builds['26.1215.4371.0'];
 const published = Symbol('published host state');
 const preference = Symbol('thread speed');
