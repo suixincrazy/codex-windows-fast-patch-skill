@@ -256,8 +256,19 @@ const desktop2612186710Projects = require('./project-2612186710-profiles.json');
 profiles.push(...desktop2612186710Projects);
 const desktop26121814179Projects = require('./project-26121814179-profiles.json');
 profiles.push(...desktop26121814179Projects);
+const desktop26121820922Projects = require('./project-26121820922-profiles.json');
+profiles.push(...desktop26121820922Projects);
 
 function selectProfiles(hasFile) {
+  if (hasFile(relativePath(desktop26121820922Projects[1]))) {
+    // 26.1218 builds share the state and archive assets. Reject any extra known project target.
+    const expected = desktop26121820922Projects.map(relativePath);
+    if (!expected.every(file => hasFile(file)) || profiles.some(profile =>
+      !expected.includes(relativePath(profile)) && hasFile(relativePath(profile)))) {
+      throw new Error('Expected one complete project/archive layout');
+    }
+    return desktop26121820922Projects;
+  }
   if (hasFile(relativePath(desktop2612186710Projects[1]))) {
     if (!desktop2612186710Projects.every(profile => hasFile(relativePath(profile)))) throw new Error('Expected one complete project/archive layout');
     return desktop2612186710Projects;
@@ -341,6 +352,9 @@ function transform(source, profile) {
     candidates.push(...require('./desktop-2612185643-profiles.json').files);
     candidates.push(...require('./desktop-2612186710-profiles.json').files);
     candidates.push(...require('./desktop-26121814179-profiles.json').files);
+    if (profile.file === desktop26121820922Projects[1].file) {
+      candidates.push(...require('./desktop-26121820922-profiles.json').files);
+    }
     candidates.push(...require('./patch-desktop-261029.cjs').layouts().find(layout => layout.version === '26.1215.5372.0').files);
     const desktop = candidates.find(entry => entry.file === relativePath(profile) && profile.sha256.includes(entry.sha256));
     if (desktop) {

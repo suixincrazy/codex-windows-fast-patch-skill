@@ -6,8 +6,9 @@ Use this procedure when Codex closes during a recoverable repair, the user retur
 
 `scripts/codex-after-update.ps1` defaults to checks of the current package's
 transaction, live model inventory, and strict plugin/runtime contracts. It
-does not launch an installer or modify plugin/config state without repair
-switches. Optional reports are explicit new files and contain model names,
+does not launch an installer or modify plugin/config state unless a repair
+or a separate [automation tool approval](#automation-tool-approval) is requested.
+Optional reports are explicit new files and contain model names,
 capabilities and local checkpoint paths, never auth/config contents.
 
 The diagnostic accepts `-Json` and already produces JSON by default. Read `issues`, `plugins.reason`, `plugins.coreExitCode` and `app.Status` together. On a failing all-descriptor check the separate core-only verification can still pass. If the catalog fails the script still checks the runtime. The package check needs a valid catalog. For an unrecognized layout use [local adaptation](local-adaptation.md) and repeat the preview without waiting for an upstream release.
@@ -128,6 +129,49 @@ If a plugin appears between snapshots, report the first snapshot/log that proves
 - Verify Chrome and the in-app browser separately when browser acceptance is requested. One browser's success does not establish the other's. Use temporary background tabs and report the operation actually performed.
 - Window enumeration proves transport/enumeration only. Keep the ordinary background-only verification boundary: native screenshots and input require the existing explicit authorization described in `SKILL.md`.
 - Do not promote an isolated pattern test, signed package or successful dry run to installed/runtime acceptance. Preserve the exact tested versions and outstanding limits in the handoff.
+
+## Automation tool approval
+
+The bundled `codex-app-tools` plugin can mark `automation_update` as
+`prompt` even when its server default is `approve`. Check the actual turn:
+full file access can coexist with `on-request` in an older conversation.
+Use the registered Desktop CLI to inspect the user preference independently
+of package repair:
+
+```powershell
+& $win @ps51 "$SkillRoot\scripts\codex-after-update.ps1" -AutomationApproval Check
+# Only if the user wants unattended access to all operations of this tool:
+& $win @ps51 "$SkillRoot\scripts\codex-after-update.ps1" -AutomationApproval Approve
+```
+
+`Check` and `Approve -WhatIf` only read the preference. `Approve` backs up
+the user config under `.codex/backups/config`, uses a versioned app-server
+write, and checks that only this [plugin tool setting](https://learn.chatgpt.com/docs/extend/mcp#plugin-provided-mcp-servers)
+changed. If already set, it skips both the backup and the write.
+
+```toml
+[plugins."codex-app-tools@openai-bundled".mcp_servers.codex_app.tools.automation_update]
+approval_mode = "approve"
+```
+
+This covers viewing, creating, editing and deleting scheduled tasks across
+chats using this plugin. It does not enable plugins, run a schedule, change
+the global policy or modify the Store package. To undo, restore the previous
+value from the backup, or remove the key if it was absent. Leave other settings
+intact. Check a fresh conversation: `automation-approved` verifies the user
+setting, not an existing session's in-memory policy. Already loaded chats
+may need a Desktop config reload or a restart after active work finishes.
+
+For a regression using a disposable profile, run the following from the skill
+root in Windows PowerShell. The probe verifies a temporary copy of the registered
+CLI when Windows restricts execution from WindowsApps.
+
+```powershell
+. .\scripts\lib\registered-desktop-runtime.ps1
+$pkg = Get-RegisteredCodexDesktopPackage
+$node = Resolve-DesktopProbeNode -PackageNode (Get-RegisteredDesktopRuntimePaths $pkg).Node
+Invoke-DesktopModelProbe -NodePath $node -Probe (Resolve-Path .\scripts\test-automation-approval.cjs).Path -CliPath (Get-RegisteredCodexModelCli $pkg)
+```
 
 ## Maintainer regression
 

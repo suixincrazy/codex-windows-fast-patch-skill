@@ -73,9 +73,25 @@ $script:ancestorPath='C:\Windows\System32\wbem\WmiPrvSE.exe'
 Assert-MsixExternalExecutor $script:current
 Assert $true 'independent external executor accepted'
 function Assert-MsixExternalExecutor { param($ExistingPackage) }
-# Tray ownership/cleanup is exercised separately without querying the user's shell.
-function Get-MsixPackageTraySnapshot { param($Processes); return @() }
-function Remove-MsixStoppedTrayItems { param($Items) }
+# Keep the transaction's tray checks isolated from the user's shell.
+function Test-MsixTrayPlatform { return $true }
+$script:trayProcess = $null
+$script:cleanupAttempts = 0
+function Get-MsixTrayItems {
+  if ($script:trayProcess) {
+    return [pscustomobject]@{Window=[intptr]71; Id=3; Guid=[guid]'e5768d8b-6936-4f45-b1ad-4c5fb414cb35'; Preference=0}
+  }
+}
+function Get-MsixTrayOwner {
+  param($Item)
+  if ($script:trayProcess -and -not $script:trayProcess.HasExited) { return $script:trayProcess.Id }
+  return 0
+}
+function Remove-MsixTrayItem {
+  param($Item)
+  $script:cleanupAttempts++
+  throw 'synthetic tray cleanup failure'
+}
 $script:fakeProcesses = @()
 $script:stopCalls = @()
 $script:installerSession = 7
@@ -145,6 +161,51 @@ Expect-Failure { Stop-MsixPackageProcesses -ExistingPackage $script:current -Gra
 Assert ($script:stopCalls.Count -eq 0 -and -not $script:replacement.HasExited) 'reused matching-package PID is not killed without matching start time'
 $script:replacement = $null
 $script:stopCalls = @()
+foreach ($newId in @(20, 19)) {
+  $original = New-FakeProcess 19 ($matchingRoot + 'app\ChatGPT.exe') 7 1
+  $script:reopened = New-FakeProcess $newId $original.Path 7 2
+  $script:reopened.StartTime = $original.StartTime.AddSeconds(1)
+  $original | Add-Member -Force ScriptMethod CloseMainWindow {
+    $this.CloseCalls++
+    $this.HasExited = $true
+    $script:fakeProcesses = @($script:reopened)
+    return $true
+  }
+  $script:fakeProcesses = @($original)
+  Expect-Failure { Stop-MsixPackageProcesses -ExistingPackage $script:current -GracefulTimeoutSeconds 0 -ForceTimeoutSeconds 0 } 'did not exit before deployment|reopened|new package process'
+  Assert ($original.CloseCalls -eq 1 -and $script:reopened.CloseCalls -eq 0 -and
+          -not $script:reopened.HasExited -and $script:stopCalls.Count -eq 0) "same-path restart during grace is preserved, including PID reuse: $newId"
+}
+# Simulate an Electron helper born while the original instance is closing.
+foreach ($lateCase in @('helper','reopened','wrong-parent','after-parent-exit','other-path')) {
+  $script:stopCalls = @()
+  $parentApp = New-FakeProcess 25 ($matchingRoot + 'app\ChatGPT.exe') 7 1
+  $parentApp | Add-Member NoteProperty ExitTime ($parentApp.StartTime.AddSeconds(3))
+  $script:late = New-FakeProcess 26 $parentApp.Path
+  $script:late.StartTime = $parentApp.StartTime.AddSeconds(1)
+  $script:info = [pscustomobject]@{ExecutablePath=$parentApp.Path;ParentProcessId=25;CommandLine='"C:\fixture\original\app\ChatGPT.exe" --type=utility'}
+  switch ($lateCase) {
+    reopened          { $script:info.CommandLine = '"C:\fixture\original\app\ChatGPT.exe"' }
+    wrong-parent      { $script:info.ParentProcessId = 100 }
+    after-parent-exit { $script:late.StartTime = $parentApp.ExitTime.AddSeconds(1) }
+    other-path        { $script:late.Path = $matchingRoot + 'second\ChatGPT.exe'; $script:info.ExecutablePath = $script:late.Path }
+  }
+  function Get-CimInstance { param($ClassName, $Filter, $ErrorAction); return $script:info }
+  $parentApp | Add-Member -Force ScriptMethod CloseMainWindow {
+    $this.HasExited = $true
+    $script:fakeProcesses = @($script:late)
+    return $true
+  }
+  $script:fakeProcesses = @($parentApp)
+  $stop = { Stop-MsixPackageProcesses $script:current 0 0 }
+  if ($lateCase -eq 'helper') {
+    & $stop
+    Assert ($script:late.HasExited -and ($script:stopCalls -join ',') -eq '26') 'verified late helper stopped once'
+  } else {
+    Expect-Failure $stop 'did not exit before deployment'
+    Assert (-not $script:late.HasExited -and $script:stopCalls.Count -eq 0) "unverified new process is preserved: $lateCase"
+  }
+}
 $stuck = New-FakeProcess 15 ($matchingRoot + 'app\ChatGPT.exe') 7 0 $false $false $false
 $script:fakeProcesses = @($stuck)
 Expect-Failure { Stop-MsixPackageProcesses -ExistingPackage $script:current -GracefulTimeoutSeconds 0 -ForceTimeoutSeconds 0 } 'did not exit before deployment'
@@ -190,6 +251,26 @@ Assert ($script:shutdownCalls -eq 0) 'all deployment preflights complete before 
 $script:fakeProcesses = @($stuck)
 Expect-Failure { Invoke-TransactionalMsixInstall $target } 'did not exit before deployment'
 Assert ($script:addCalls -eq 0 -and $script:current.PackageFullName -eq 'original-package') 'shutdown timeout never reaches deployment or changes registration'
+function Assert-NoBlindRelaunch([string]$Cause) {
+  $script:launchCalls = 0
+  $problem = $null
+  $outcome = $null
+  try {
+    $outcome = Invoke-RecoverableMsixInstall $target $recovery -ValidateInstalledPackage {
+      param($package)
+      $script:launchCalls++
+    }
+    $problem = $outcome.Error
+  } catch { $problem = $_.Exception.Message }
+  Assert ($problem -match $Cause -and -not $outcome.Success -and -not $outcome.Recovered) "unsafe shutdown preserves the failure without claiming recovery: $Cause"
+  Assert ($script:launchCalls -eq 0 -and $script:addCalls -eq 0 -and $script:current.PackageFullName -eq 'original-package') "unsafe shutdown neither deploys nor reactivates Desktop: $Cause"
+}
+Assert-NoBlindRelaunch 'did not exit before deployment'
+$script:trayProcess = New-FakeProcess 21 ($matchingRoot + 'app\ChatGPT.exe') 7 1
+$script:fakeProcesses = @($script:trayProcess)
+Assert-NoBlindRelaunch 'synthetic tray cleanup failure'
+Assert ($script:trayProcess.HasExited -and $script:cleanupAttempts -gt 0) 'mock tray cleanup actually failed after owner exit'
+$script:trayProcess = $null
 $script:fakeProcesses = @()
 $script:failDeployment=$true
 Expect-Failure { Invoke-TransactionalMsixInstall $target } 'synthetic deployment failure'
@@ -215,8 +296,9 @@ $script:current.Version=[version]'26.917.9434.0'
 $script:current.PackageFullName='original-package'
 $script:failDeployment=$true
 $before=$script:addCalls
-$outcome=Invoke-RecoverableMsixInstall $target $recovery -ValidateInstalledPackage {param($package)}
-Assert (-not $outcome.Success -and $outcome.Recovered -and $outcome.Package.PackageFullName -eq 'original-package') 'deployment failure retains and validates the original package'
+$script:launchCalls=0
+$outcome=Invoke-RecoverableMsixInstall $target $recovery -ValidateInstalledPackage {param($package); $script:launchCalls++}
+Assert (-not $outcome.Success -and $outcome.Recovered -eq $false -and $outcome.Package.PackageFullName -eq 'original-package' -and $script:launchCalls -eq 1) 'ordinary deployment failure validates the retained original once without claiming recovery'
 Assert ($script:addCalls -eq $before+1) 'no recovery deployment when the original remains registered'
 $before=$script:addCalls
 Expect-Failure {

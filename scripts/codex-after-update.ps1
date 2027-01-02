@@ -4,6 +4,8 @@ param(
   [switch]$Json,
   [switch]$RepairPlugins,
   [switch]$RepairApp,
+  [ValidateSet('Check','Approve')]
+  [string]$AutomationApproval,
   [switch]$Offline,
   [switch]$KeepArtifacts,
   [string[]]$CustomModels,
@@ -14,6 +16,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($AutomationApproval -and ($RepairApp -or $RepairPlugins -or $CheckApp)) {
+  throw 'Run -AutomationApproval separately from app or plugin checks and repairs.'
+}
 . (Join-Path $PSScriptRoot 'lib\post-update-readiness.ps1')
 . (Join-Path $PSScriptRoot 'lib\repair-storage.ps1')
 $logRoots = if ($LogRoot) { @($LogRoot) } else {
@@ -125,15 +130,23 @@ try {
   }
 }
 
+function Open-UpdateReport {
+  if (-not $ReportPath -or -not $PSCmdlet.ShouldProcess($ReportPath, 'Save update diagnostic report')) { return }
+  $full = [IO.Path]::GetFullPath($ReportPath)
+  if (Test-Path -LiteralPath $full) { throw 'ReportPath already exists; choose a new report path.' }
+  $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($full))
+  return [IO.File]::Open($full, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+}
+
 function Write-UpdateReport {
-  param([object]$Report)
-  $json = $Report | ConvertTo-Json -Depth 10
-  if ($ReportPath -and $PSCmdlet.ShouldProcess($ReportPath, 'Save update diagnostic report')) {
-    $full = [IO.Path]::GetFullPath($ReportPath)
-    if (Test-Path -LiteralPath $full) { throw 'ReportPath already exists; choose a new report path.' }
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $full) | Out-Null
-    [IO.File]::WriteAllText($full, $json, [Text.UTF8Encoding]::new($false))
-  }
+  param([object]$Report, [IO.Stream]$File = (Open-UpdateReport))
+  try {
+    $json = $Report | ConvertTo-Json -Depth 10
+    if ($File) {
+      $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+      $File.Write($bytes, 0, $bytes.Length)
+    }
+  } finally { if ($File) { $File.Dispose() } }
   Write-Output $json
 }
 
@@ -176,6 +189,37 @@ if ($transactionStatus -in @('installed-needs-verification', 'verified-cleanup-n
     $report.status = 'verified-contracts'
   }
   Write-UpdateReport $report; return
+}
+if ($AutomationApproval) {
+  $report.skillUpdate = @{ Status = 'skipped'; Reason = 'Checking a user preference only.' }
+  $action = 'check'
+  if ($AutomationApproval -eq 'Approve' -and $PSCmdlet.ShouldProcess(
+      'codex-app-tools@openai-bundled / codex_app / automation_update', 'Set user approval_mode to approve')) {
+    $action = 'approve'
+  }
+  $cli = Get-RegisteredCodexModelCli $package
+  $node = Resolve-DesktopProbeNode -PackageNode (Get-RegisteredDesktopRuntimePaths $package).Node
+  $probe = Join-Path $PSScriptRoot 'automation-approval.cjs'
+  # Reserve the report before the probe can change the preference.
+  $file = Open-UpdateReport
+  try {
+    $output = Invoke-DesktopModelProbe -NodePath $node -Probe $probe -CliPath $cli -ProbeArgs @($action)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not verify the user automation approval setting.' }
+    $report.automationApproval = ($output -join '') | ConvertFrom-Json -ErrorAction Stop
+  } catch {
+    if ($file) { $file.Dispose() }
+    throw
+  }
+  $report.status = if ($report.automationApproval.mode -eq 'approve') { 'automation-approved' } else { 'automation-not-preapproved' }
+  $report.action = if ($report.automationApproval.changed) { 'automation-approval-set' } else { 'automation-approval-checked' }
+  $report.limits = @('User config only. Existing sessions may need to reload. No automation was run.')
+  try { Write-UpdateReport $report -File $file } catch {
+    if ($report.automationApproval.changed) {
+      throw "Automation preference saved, but report failed. Backup: backups/config/$($report.automationApproval.backup). $($_.Exception.Message)"
+    }
+    throw
+  }
+  return
 }
 # Preserve JSON stdout. Direct diagnostics check the skill but never replace
 # their own code while executing. Agent-led updates happen before this script.

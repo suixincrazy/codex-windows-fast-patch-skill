@@ -48,6 +48,8 @@ Phone remote control is optional. Standard repairs don't enable it automatically
 
 Local tool-gate cleanup is also opt-in and must be requested explicitly. For a full repair, use `start-model-experience-repair.ps1 -PatchToolGates`. It applies only to the reviewed Desktop `26.1218.14179.0` layout and retains the signed-package, recovery-package and rollback checks. See [the local tool policy](references/local-tool-policy.md).
 
+If `codex_app` keeps asking for approval to run `automation_update`, check its preference with `codex-after-update.ps1 -AutomationApproval Check`. Replace `Check` with `Approve` to allow this tool to run unattended. This setting affects only this tool and requires no package repair. See [automation tool approval](references/post-update-verification.md#automation-tool-approval).
+
 ## Install
 
 You'll need Codex Desktop for Windows, Git, and an AI assistant that supports Agent Skills. Run these commands in PowerShell.

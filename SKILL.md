@@ -104,6 +104,7 @@ Read each relevant procedure and follow every requested branch. Non-phone work e
 | Phone pairing, QR, remote setup, phone turn reaches wrong endpoint | Only on explicit request use [phone repair](references/phone-repair.md) and [phone diagnostics](references/remote-control-debug-cases.md). Check installed native version first. |
 | New chat fails with `missing field inputSchema` | Compare CLI and Desktop thread start using [dynamic tools triage](references/dynamic-tools.md). |
 | Crash, startup delay, stale CLI, code-mode host or Store fallback | Match [startup](references/windows-startup-stability.md), [executor](references/executor-runtime-repair.md) or [Store](references/windows-store-update-fallback.md) evidence. |
+| Repeated `codex_app` / `automation_update` approval | Check [the automation tool preference](references/post-update-verification.md#automation-tool-approval). Only set it when explicitly requested. |
 | Missing dots or empty heartbeat | Use [dots diagnostics](references/dots-diagnostics.md) or [heartbeat diagnostics](references/empty-heartbeat.md). A scheduling request alone never authorizes a client patch. |
 | Back up, restore or free disk space | Read [backups and cleanup](references/deployment-and-cleanup.md). Inventory previous runs before any deletion. |
 

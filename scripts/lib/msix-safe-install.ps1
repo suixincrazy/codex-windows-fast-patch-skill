@@ -127,11 +127,59 @@ function Get-MsixPackageProcesses {
           -not $process.Path.StartsWith($InstallRoot, [StringComparison]::OrdinalIgnoreCase) -or
           $process.HasExited) { continue }
       # Capture the start time before waiting so a recycled PID is not a shutdown target.
-      [pscustomobject]@{ Process = $process; StartedAt = $process.StartTime }
+      [pscustomobject]@{
+        Process = $process; StartedAt = $process.StartTime; Image = $process.Path
+        HadWindow = ($process.MainWindowHandle -ne 0); Held = $false
+      }
     } catch {
       # An exited or unreadable process is not an identified package process.
       continue
     }
+  }
+}
+
+function Test-MsixLateHelper {
+  param($Candidate, [hashtable]$Original)
+  # A newly opened main instance must never become a force-stop target.
+  $child = $Candidate.Process
+  if ($Original.ContainsKey($child.Id) -or $child.MainWindowHandle -ne 0) { return $false }
+  try {
+    $info = Get-CimInstance Win32_Process -Filter "ProcessId=$($child.Id)" -ErrorAction Stop
+    if (-not $info -or [string]$info.ExecutablePath -ine $Candidate.Image -or
+        $info.CommandLine -notmatch '^(?:"[^"]+"|\S+)\s+--type=(renderer|utility|gpu-process|crashpad-handler)(?:\s|$)') {
+      return $false
+    }
+    $parent = $Original[[int]$info.ParentProcessId]
+    if (-not $parent -or $parent.Image -ine $Candidate.Image -or
+        $parent.StartedAt -gt $Candidate.StartedAt -or -not $parent.Held) { return $false }
+    # With the original process handle still open, its exit time bounds parent PID reuse.
+    if ($parent.Process.HasExited -and $parent.Process.ExitTime -lt $Candidate.StartedAt) { return $false }
+    return $true
+  } catch { return $false }
+}
+
+function Stop-MsixRemainingProcess {
+  param($Candidate, [hashtable]$Original, [int]$SessionId)
+  $id = $Candidate.Process.Id
+  $first = $Original[$id]
+  try {
+    $process = Get-Process -Id $id -ErrorAction SilentlyContinue
+    if (-not $process) { return }
+    $null = $process.Handle
+    if ($process.HasExited -or $process.StartTime -ne $Candidate.StartedAt -or
+        $process.SessionId -ne $SessionId -or $process.Path -ine $Candidate.Image) { return }
+    if ($first) {
+      if ($first.StartedAt -ne $Candidate.StartedAt -or $first.Image -ine $Candidate.Image) { return }
+    } else {
+      if (-not (Test-MsixLateHelper $Candidate $Original)) { return }
+      $process.Refresh()
+      if ($process.HasExited -or $process.MainWindowHandle -ne 0) { return }
+      Write-Log "verified late package helper: pid=$id"
+    }
+    Write-Log "stopping remaining package process: pid=$id path=$($process.Path)"
+    Stop-Process -InputObject $process -Force -ErrorAction Stop
+  } catch {
+    Write-Log "package process stop raced or failed: pid=$id"
   }
 }
 
@@ -153,6 +201,14 @@ function Stop-MsixPackageProcesses {
   $sessionId = (Get-Process -Id $PID -ErrorAction Stop).SessionId
   $remaining = @(Get-MsixPackageProcesses -InstallRoot $installRoot -SessionId $sessionId)
   if ($remaining.Count -eq 0) { return }
+  $original = @{}
+  foreach ($candidate in $remaining) {
+    try {
+      $null = $candidate.Process.Handle
+      $candidate.Held = ($candidate.Process.StartTime -eq $candidate.StartedAt -and -not $candidate.Process.HasExited)
+    } catch { continue }
+    if ($candidate.Held) { $original[$candidate.Process.Id] = $candidate }
+  }
   $trayItems = @(Get-MsixPackageTraySnapshot -Processes $remaining)
   Write-Log "requesting package window closure: processes=$($remaining.Count) session=$sessionId root=$installRoot"
   foreach ($candidate in $remaining) {
@@ -173,46 +229,64 @@ function Stop-MsixPackageProcesses {
     if ($remaining.Count -eq 0 -or (Get-Date) -ge $deadline) { break }
     Start-Sleep -Milliseconds 250
   } while ($true)
-  foreach ($candidate in $remaining) {
-    try {
-      $process = Get-Process -Id $candidate.Process.Id -ErrorAction SilentlyContinue
-      if (-not $process) { continue }
-      # Hold the process handle while checking identity and stopping this instance.
-      $null = $process.Handle
-      if ($process.HasExited -or $process.StartTime -ne $candidate.StartedAt -or
-          $process.SessionId -ne $sessionId -or -not $process.Path -or
-          -not $process.Path.StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase)) { continue }
-      Write-Log "stopping remaining package process: pid=$($process.Id) path=$($process.Path)"
-      Stop-Process -InputObject $process -Force -ErrorAction Stop
-    } catch {
-      Write-Log "package process stop raced or failed: pid=$($candidate.Process.Id)"
-    }
-  }
-  $deadline = (Get-Date).AddSeconds($ForceTimeoutSeconds)
+  # Stop the original main process first so it cannot replace a dying renderer.
+  $attempted = @{}
+  $timer = [Diagnostics.Stopwatch]::StartNew()
   do {
-    $remaining = @(Get-MsixPackageProcesses -InstallRoot $installRoot -SessionId $sessionId)
-    if ($remaining.Count -eq 0) {
-      Write-Log 'package process exit verified before deployment'
-      Remove-MsixStoppedTrayItems -Items $trayItems
-      return
+    foreach ($candidate in @($remaining | Sort-Object -Descending -Property {
+      $prior = $original[$_.Process.Id]
+      $prior -and $prior.HadWindow
+    })) {
+      $id = $candidate.Process.Id
+      if ($attempted.ContainsKey($id)) { continue }
+      $attempted[$id] = $true
+      Stop-MsixRemainingProcess $candidate $original $sessionId
     }
-    if ((Get-Date) -ge $deadline) { break }
+    $remaining = @(Get-MsixPackageProcesses -InstallRoot $installRoot -SessionId $sessionId)
+    if ($remaining.Count -eq 0 -or $timer.Elapsed.TotalSeconds -ge $ForceTimeoutSeconds) { break }
     Start-Sleep -Milliseconds 250
   } while ($true)
-  $remainingIds = ($remaining | ForEach-Object { $_.Process.Id }) -join ', '
-  throw "Package processes did not exit before deployment: $remainingIds. The existing package has not been replaced."
+
+  $failure = ''
+  if ($remaining.Count) {
+    $remainingIds = ($remaining | ForEach-Object { "$($_.Process.Id) ($($_.Image), $($_.StartedAt.ToString('o')))" }) -join ', '
+    $failure = "Package processes did not exit before deployment: $remainingIds. The existing package has not been replaced."
+  }
+  try {
+    Remove-MsixStoppedTrayItems -Items $trayItems
+  } catch {
+    if ($failure) { throw "$failure Tray cleanup failed: $($_.Exception.Message)" }
+    throw
+  }
+  if ($failure) { throw $failure }
+  Write-Log 'package process exit verified before deployment'
+  return $trayItems
 }
 
 function Invoke-TransactionalMsixInstall {
   param(
     [Parameter(Mandatory = $true)][string]$MsixPath,
-    [string]$PackageName = 'OpenAI.Codex'
+    [string]$PackageName = 'OpenAI.Codex',
+    [hashtable]$LaunchContext
   )
   $plan = Test-MsixDeploymentPreflight -MsixPath $MsixPath -PackageName $PackageName
   Assert-MsixExternalExecutor $plan.Existing
   Write-Log "transactional MSIX update: $($plan.Target.Version); no explicit package removal"
   try {
-    Stop-MsixPackageProcesses -ExistingPackage $plan.Existing
+    try {
+      $snapshot = @(Stop-MsixPackageProcesses -ExistingPackage $plan.Existing)
+      if ($LaunchContext -and $snapshot.Count -and -not $LaunchContext.TrayItems) { $LaunchContext.TrayItems = $snapshot }
+      if ($plan.Existing) {
+        $root = ([string]$plan.Existing.InstallLocation).TrimEnd('\','/') + '\'
+        $sessionId = (Get-Process -Id $PID -ErrorAction Stop).SessionId
+        if (@(Get-MsixPackageProcesses -InstallRoot $root -SessionId $sessionId).Count) {
+          throw 'A package process reopened before deployment. Refusing to close it.'
+        }
+      }
+    } catch {
+      $_.Exception.Data['MsixUnsafeRestart'] = $true
+      throw
+    }
     Add-AppxPackage -Path $plan.Target.Path -ForceApplicationShutdown -ErrorAction Stop
     $installed = Get-AppxPackage -Name $PackageName -ErrorAction Stop | Sort-Object Version -Descending | Select-Object -First 1
     if (-not $installed -or [version]$installed.Version -ne $plan.Target.Version -or
@@ -243,11 +317,16 @@ function Invoke-RecoverableMsixInstall {
       $recovery.Target.Publisher -cne $update.Target.Publisher) {
     throw 'Recovery must be validated before deployment and have the same publisher and a higher revision than the update.'
   }
+  $launch = @{ TrayItems = @() }
   try {
-    $installed = Invoke-TransactionalMsixInstall -MsixPath $MsixPath -PackageName $PackageName
-    & $ValidateInstalledPackage $installed | Out-Null
+    $installed = Invoke-TransactionalMsixInstall -MsixPath $MsixPath -PackageName $PackageName -LaunchContext $launch
+    & $ValidateInstalledPackage $installed $launch | Out-Null
     return [pscustomobject]@{Success=$true;Recovered=$false;Package=$installed;Error=$null}
   } catch {
+    if ($_.Exception.Data['MsixUnsafeRestart']) {
+      Write-Log 'shutdown or tray cleanup incomplete; no deployment or blind reactivation'
+      throw
+    }
     if ($_.Exception.Data['CodexResourceBoundary']) {
       Write-Log 'resource boundary stopped validation; preserving the registered package without another deployment'
       throw
@@ -256,11 +335,11 @@ function Invoke-RecoverableMsixInstall {
     $current = Get-AppxPackage -Name $PackageName -ErrorAction Stop | Sort-Object Version -Descending | Select-Object -First 1
     if ($current -and $current.PackageFullName -eq $update.Existing.PackageFullName) {
       try {
-        & $ValidateInstalledPackage $current | Out-Null
+        & $ValidateInstalledPackage $current $launch | Out-Null
       } catch {
         throw "Update failed: $failure; original package validation failed: $($_.Exception.Message)"
       }
-      return [pscustomobject]@{Success=$false;Recovered=$true;Package=$current;Error=$failure}
+      return [pscustomobject]@{Success=$false;Recovered=$false;Package=$current;Error=$failure}
     }
     if (-not $current -or [version]$current.Version -ne $update.Target.Version -or
         [string]$current.Publisher -cne $update.Target.Publisher) {
@@ -268,8 +347,8 @@ function Invoke-RecoverableMsixInstall {
     }
     Write-Log "update launch/validation failed; applying the prepared original-content recovery package: $failure"
     try {
-      $restored = Invoke-TransactionalMsixInstall -MsixPath $RecoveryMsixPath -PackageName $PackageName
-      & $ValidateInstalledPackage $restored | Out-Null
+      $restored = Invoke-TransactionalMsixInstall -MsixPath $RecoveryMsixPath -PackageName $PackageName -LaunchContext $launch
+      & $ValidateInstalledPackage $restored $launch | Out-Null
     } catch {
       throw "Update failed: $failure; recovery failed: $($_.Exception.Message)"
     }

@@ -723,11 +723,17 @@ function Test-ComputerUseStrictVerification {
 function Start-AndValidateCodex {
   param(
     [object]$Package,
-    [version]$PatchedVersion
+    [version]$PatchedVersion,
+    [object[]]$ExpectedTrayItems
   )
   $entry = Get-InstalledAppxApplicationEntry -Package $Package
   $appUserModelId = Start-InstalledAppxPackage -Package $Package
   $process = Wait-InstalledAppxDesktopProcess -Executable $entry.Executable -ProcessName $entry.ProcessName -StableSeconds 4
+  if ($ExpectedTrayItems.Count) {
+    $process = Wait-MsixDesktopTray -Executable $entry.Executable -ProcessName $entry.ProcessName -ExpectedItems $ExpectedTrayItems
+  } else {
+    Write-Log 'No live tray icon was captured before shutdown; tray restoration unverified.'
+  }
   Write-Log "Codex process start verified: pid=$($process.Id) version=$($Package.Version) aumid=$appUserModelId"
   if ([version]$Package.Version -eq $PatchedVersion) {
     if ($WithProviderRouting) { Assert-DesktopProviderRouting -Package $Package }
@@ -971,17 +977,21 @@ try {
   # Fail closed here: the next call can shut down Desktop.
   Save-RepairCheckpoint
   $validateInstalled = {
-    param($installed)
-    $script:RepairDeploymentState.stage = if ($installed.PackageFullName -ceq $script:RepairDeploymentState.targetPackageFullName) { 'verifying' } else { 'recovering' }
+    param($installed, $launch)
+    $script:RepairDeploymentState.stage = if ($installed.PackageFullName -ceq $script:RepairDeploymentState.targetPackageFullName) {
+      'verifying'
+    } elseif ($installed.PackageFullName -ceq $script:RepairDeploymentState.recoveryPackageFullName) {
+      'recovering'
+    } else { 'failed' }
     Save-RepairCheckpoint -AfterDeployment
     if ($PatchToolGates -and $installed.PackageFullName -ceq $script:RepairDeploymentState.targetPackageFullName) {
       $null = Assert-InstalledToolPolicy $installed.InstallLocation
     }
-    Start-AndValidateCodex -Package $installed -PatchedVersion $patchedInfo.Version
+    Start-AndValidateCodex -Package $installed -PatchedVersion $patchedInfo.Version -ExpectedTrayItems $launch.TrayItems
   }
   $outcome = Invoke-RecoverableMsixInstall -MsixPath $patchedMsix -RecoveryMsixPath $recoveryMsix -ValidateInstalledPackage $validateInstalled -PackageName 'OpenAI.Codex'
   if (-not $outcome.Success) {
-    if ($outcome.Recovered) {
+    if ($outcome.Recovered -and $outcome.Package.PackageFullName -ceq $script:RepairDeploymentState.recoveryPackageFullName) {
       throw "The patched package failed launch/model-list acceptance; original-content recovery is installed at version $($outcome.Package.Version). Details: $($outcome.Error)"
     }
     throw "The patched package failed; the previous registration remains active. Details: $($outcome.Error)"

@@ -28,6 +28,14 @@ function Assert-Pinned([string]$Path,[string]$Digest){
   Assert-OrdinaryPath $Path
   if((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -cne $Digest){throw "File has changed: $Path"}
 }
+function Get-VerifiedProviderScripts([string]$Root,$Hashes){
+  # The MSIX helper imports the tray script, which loads its C# source on demand.
+  $scripts=@('msix-safe-install.ps1','asar-integrity.ps1','appx-launch.ps1','repair-storage.ps1','repair-artifact-tree.ps1','provider-artifacts.ps1')
+  foreach($name in ($scripts + @('msix-tray.ps1','msix-tray.cs'))){
+    Assert-Pinned (Join-Path $Root "lib\$name") $Hashes.$name
+  }
+  return $scripts
+}
 function Save-Text([string]$Path,[string]$Content){
   Assert-OrdinaryPath (Split-Path -Parent $Path)
   $temp=$Path+'.'+[Guid]::NewGuid().ToString('N')+'.part'
@@ -145,10 +153,8 @@ try {
   Checkpoint 'checking' '正在核对安装权限、签名和恢复包。' -Strict
   if([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -cne $plan.user -or $self.SessionId -ne $plan.session){throw 'Wrong installer identity or session'}
   foreach($scope in @('Process','User','Machine')){if([Environment]::GetEnvironmentVariable('CODEX_HOME',$scope)){throw 'Unexpected CODEX_HOME'}}
-  foreach($name in @('msix-safe-install.ps1','asar-integrity.ps1','appx-launch.ps1','repair-storage.ps1','repair-artifact-tree.ps1','provider-artifacts.ps1')){
-    $lib=Join-Path $base "lib\$name"
-    Assert-Pinned $lib $plan.helpers.$name
-    . $lib
+  foreach($name in (Get-VerifiedProviderScripts $base $plan.helpers)){
+    . (Join-Path $base "lib\$name")
   }
   if(!(Test-MsixAdministrator)){throw 'Elevation required'}
   $src=Assert-SourcePackage
@@ -189,6 +195,8 @@ try {
     Assert-Pinned (Join-Path $env:USERPROFILE '.codex\config.toml') $plan.snapshots.'config.toml'
   }
   foreach($item in @($plan.patch,$plan.recovery)){ Assert-Pinned $item.path $item.sha256 }
+  # This source is first read after the release wait, unlike the loaded scripts.
+  Assert-Pinned (Join-Path $base 'lib\msix-tray.cs') $plan.helpers.'msix-tray.cs'
   # A first-time MSIX install may need the validated local leaf in TrustedPeople.
   # Only export the public certificate after both signatures passed and UAC succeeded.
   $signer=$plan.patch.signer

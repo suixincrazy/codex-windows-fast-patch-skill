@@ -48,6 +48,8 @@
 
 本地工具拦截清理也是可选功能，需明确要求，不会随普通修复启用。完整流程使用 `start-model-experience-repair.ps1 -PatchToolGates`；它只接受已核对的 Desktop `26.1218.14179.0` 布局，并保留签名、恢复包和回滚。详见[本地工具策略](references/local-tool-policy.md)。
 
+如果只有 `codex_app` 的 `automation_update` 反复要求审批，可用 `codex-after-update.ps1 -AutomationApproval Check` 查看该工具的偏好。要允许它自动执行，请将 `Check` 换成 `Approve`。此设置只影响该工具，无需重打补丁。详见[自动化工具审批](references/post-update-verification.md#automation-tool-approval)。
+
 ## 安装
 
 准备好 Windows 版 Codex Desktop、Git，以及支持 Agent Skills 的 AI 助手。在 PowerShell 中执行：

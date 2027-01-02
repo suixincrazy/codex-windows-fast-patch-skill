@@ -13,10 +13,12 @@ const project = require('./patch-project-archive-state.cjs');
 const {patchSource} = require('./patch-node-repl-proxy-env.cjs');
 
 const root = process.argv[2];
-assert(root, 'Pass extracted originals for Desktop 26.1218.6710.0 or 26.1218.14179.0');
+assert(root, 'Pass extracted originals for Desktop 26.1218.6710, 14179 or 20922');
 const models = ['fixture-model'];
 const plan = desktop.planFiles(root, models);
-const expected = fs.existsSync(path.join(root, 'webview/assets/async/509236.1786ba97b3.js')) ? '26.1218.14179.0' : '26.1218.6710.0';
+const is20922 = fs.existsSync(path.join(root, 'webview/assets/async/509236.3b4c7c97dc.js'));
+const expected = is20922 ? '26.1218.20922.0' :
+  fs.existsSync(path.join(root, 'webview/assets/async/509236.1786ba97b3.js')) ? '26.1218.14179.0' : '26.1218.6710.0';
 assert.equal(plan.version, expected);
 assert.equal(plan.targets.length, 5);
 assert.equal(plan.native.length, 5);
@@ -62,15 +64,17 @@ async function automationRequests(host, supportsTurnTier) {
   };
   // Run the actual request builders, before additional context is attached.
   const thread = slice('o={model:m.model,modelProvider:null,cwd:e', ';return s.startThread(o)').slice(2);
-  const cron = slice('let X=ua({threadId:W,', ',{automationRun:').slice('let X=ua('.length);
+  const wrapper = is20922 ? 'un' : 'ua';
+  const prefix = 'let X=' + wrapper + '(';
+  const cron = slice(prefix + '{threadId:W,', ',{automationRun:').slice(prefix.length);
   const hb = slice('async function({shouldPropagate:e,automation:t', ',{automationRun:');
   const tE = {gH: () => 'flags', xk: 'auto'};
   const params = [
     await evaluate('(async () => (' + thread + '))()', {m, tE, e: 'cwd', F: {}, n: {}, i: {},
-      uX: {k: async () => ({})}, t: {}, s: {}, g: {}, O: 'instructions'}),
+      [is20922 ? 'uG' : 'uX']: {k: async () => ({})}, t: {}, s: {}, g: {}, O: 'instructions'}),
     evaluate('(' + cron + ')', {m, tE, W: 'thread', t: 'scheduled', B: {cwd: 'cwd'}, V: {},
       G: null, K: null, J: []}),
-    await evaluate('(' + hb + ');return g})', {tE, cE: () => supportsTurnTier, ua: value => value})({
+    await evaluate('(' + hb + ');return g})', {tE, [is20922 ? 'cP' : 'cE']: () => supportsTurnTier, [wrapper]: value => value})({
       appServerConnection: {}, threadId: 'thread', runTrigger: 'scheduled', model: m.model,
       effort: m.reasoningEffort, collaborationMode: {mode: 'default'},
     }),
@@ -115,7 +119,8 @@ function checkSharedHost(target) {
     assert.throws(() => heartbeat.transform(value + '\n// drift'), /Unsupported/);
   }
   const host = target.source;
-  assert(host.includes('eKJ().warning("Failed to reload crashed window"'));
+  const logger = is20922 ? 'eKz' : 'eKJ';
+  assert(host.includes(logger + '().warning("Failed to reload crashed window"'));
   const start = host.indexOf('installWebContentsDiagnostics(e,t){');
   const end = host.indexOf('maybeRecoverFromRendererCrash(e,t){', start);
   assert(start >= 0 && end > start);
@@ -124,7 +129,8 @@ function checkSharedHost(target) {
     const logs = [], fatals = [], messages = [], contents = new EventEmitter();
     contents.id = 2;
     const manager = evaluate('({' + host.slice(start, end) + '})', {
-      eKJ: () => ({warning: (...args) => logs.push(args)}), pO: value => value, eSr: value => value, ev5: () => ({})});
+      [logger]: () => ({warning: (...args) => logs.push(args)}),
+      [is20922 ? 'pR' : 'pO']: value => value, eSr: value => value, ev5: () => ({})});
     Object.assign(manager, {options: {errorReporter: {reportFatal: value => fatals.push(value)}},
       appQuitting: quitting, appBadgeCounts: new Map(), rendererRecoveryAttempts: new Set(),
       readyWebContentsIds: new Set([2]), maybeRecoverFromRendererCrash: () => true,
@@ -142,7 +148,7 @@ function checkSharedHost(target) {
 async function main() {
   for (const target of plan.targets) {
     const profile = layout.files.find(p => p.file === target.file);
-    if (plan.version === '26.1218.14179.0' && target.kinds.includes('startup-renderer-diagnostics')) {
+    if ((is20922 || plan.version === '26.1218.14179.0') && target.kinds.includes('startup-renderer-diagnostics')) {
       await checkAutomationTiers(target, profile);
     }
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-syntax-'));
