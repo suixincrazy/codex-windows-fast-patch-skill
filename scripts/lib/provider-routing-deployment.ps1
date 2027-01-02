@@ -72,7 +72,7 @@ function New-ProviderRoutingPlan {
   $null=New-Item -ItemType Directory -Path $dir
   $null=New-Item -ItemType Directory -Path "$Run\lib"
   $helpers=[ordered]@{}
-  foreach($name in @('msix-safe-install.ps1','asar-integrity.ps1','appx-launch.ps1','repair-storage.ps1','repair-artifact-tree.ps1','provider-artifacts.ps1')){
+  foreach($name in @('msix-safe-install.ps1','msix-tray.ps1','msix-tray.cs','asar-integrity.ps1','appx-launch.ps1','repair-storage.ps1','repair-artifact-tree.ps1','provider-artifacts.ps1')){
     Copy-Item -LiteralPath "$PSScriptRoot\$name" -Destination "$Run\lib"
     $helpers[$name]=(Get-FileHash -LiteralPath "$PSScriptRoot\$name").Hash
   }
