@@ -32,21 +32,39 @@ function Get-PostUpdateTransaction {
     }
   )
   $current = $null
-  $pending = $null
+  $pending = @()
   foreach ($file in @($files | Sort-Object LastWriteTimeUtc -Descending)) {
     # A malformed checkpoint must never be treated as proof that no installer exists.
     $status = & $StatusScript -StatePath $file.FullName -Json | ConvertFrom-Json -ErrorAction Stop
     if ($status.Status -in @('installer-running', 'installer-status-unknown', 'different-user')) {
       return [pscustomobject]@{ StatePath = $file.FullName; Assessment = $status }
     }
-    if (-not $pending -and $status.Status -in @('installed-needs-verification', 'verified-cleanup-needed')) {
-      $pending = [pscustomobject]@{ StatePath = $file.FullName; Assessment = $status }
+    $entry = [pscustomobject]@{ StatePath = $file.FullName; Assessment = $status }
+    if ($status.Status -in @('installed-needs-verification', 'verified-cleanup-needed')) {
+      $pending += $entry
     }
-    if (-not $current -and $status.Status -eq 'verified-complete') {
-      $current = [pscustomobject]@{ StatePath = $file.FullName; Assessment = $status }
+    if ($status.Status -eq 'verified-complete') {
+      if (-not $current -or [datetimeoffset]$status.InstallerStartedUtc -gt [datetimeoffset]$current.Assessment.InstallerStartedUtc) {
+        $current = $entry
+      }
     }
   }
-  if ($pending) { return $pending }
+  foreach ($item in $pending) {
+    $prior = $item.Assessment
+    if (-not $current) { return $item }
+    $verified = $current.Assessment
+    # The same target can be installed by a later retry. Only a completed, non-overlapping
+    # retry supersedes a failed attempt; pending cleanup and uncertain states still block.
+    if ($current -and $prior.Status -eq 'installed-needs-verification' -and $prior.Stage -eq 'failed' -and
+        $prior.InstallerRunning -eq $false -and $verified.AcceptancePassed -eq $true -and
+        $prior.SourcePackageFullName -and $prior.SourcePackageFullName -ceq $verified.SourcePackageFullName -and
+        $prior.TargetPackageFullName -and $prior.TargetPackageFullName -ceq $verified.TargetPackageFullName -and
+        $prior.CurrentPackageFullName -ceq $prior.TargetPackageFullName -and
+        $verified.CurrentPackageFullName -ceq $verified.TargetPackageFullName -and
+        $prior.UpdatedUtc -and $verified.InstallerStartedUtc -and
+        [datetimeoffset]$prior.UpdatedUtc -lt [datetimeoffset]$verified.InstallerStartedUtc) { continue }
+    return $item
+  }
   return $current
 }
 

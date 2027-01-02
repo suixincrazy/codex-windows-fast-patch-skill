@@ -25,6 +25,15 @@ if (process.argv[2] !== expected) throw new Error('Model probe did not select th
 process.stdout.write(JSON.stringify({defaultModel:"fixture-new",customModels:["fixture-new","future-model"],models:[{model:"fixture-new",reasoningEfforts:["ultra"],serviceTiers:["priority"]}]}));
 '@
 Write-Fixture 'package\app\resources\codex.exe' 'registered executable marker'
+Write-Fixture 'automation-approval.cjs' @'
+const path = require('node:path');
+if (process.argv[2] !== path.join(__dirname, 'package', 'app', 'resources', 'codex.exe')) process.exit(1);
+const action = process.argv[3];
+if (!['check', 'approve'].includes(action)) process.exit(2);
+const changed = action === 'approve';
+if (changed) require('node:fs').writeFileSync(path.join(__dirname, 'approval-write'), 'yes');
+console.log(JSON.stringify({mode:changed ? 'approve' : null, changed, backup:null}));
+'@
 Write-Fixture 'OpenAI\Codex\bin\fixture\codex.exe' 'stale extracted executable marker'
 Write-Fixture 'get-model-experience-repair-status.ps1' @'
 param($StatePath,[switch]$Json)
@@ -100,6 +109,34 @@ function Require([bool]$Condition,[string]$Message) { if(-not $Condition){throw 
 $previousLocalAppData = $env:LOCALAPPDATA
 try {
   $env:LOCALAPPDATA = $root
+  # The earlier failure may look pending once a separate installer registers the same target.
+  $first = @{
+    Status='installed-needs-verification'; Stage='failed'; InstallerRunning=$false
+    CurrentPackageFullName='new'; SourcePackageFullName='old'; TargetPackageFullName='new'
+    UpdatedUtc='2026-11-09T00:00:01.0000001Z'
+  }
+  $later = @{
+    Status='verified-complete'; AcceptancePassed=$true; CurrentPackageFullName='new'
+    SourcePackageFullName='old'; TargetPackageFullName='new'; InstallerStartedUtc='2026-11-09T00:00:01.0000002Z'
+  }
+  $probe = Join-Path $root 'get-model-experience-repair-status.ps1'
+  Write-Fixture 'logs\later.state.json' ($later | ConvertTo-Json)
+  foreach ($case in @('superseded','overlap','unverified','cleanup','other','busy')) {
+    $entry = $first.Clone()
+    switch ($case) {
+      overlap    { $entry.UpdatedUtc = $later.InstallerStartedUtc }
+      unverified { $entry.Stage = 'verifying' }
+      cleanup    { $entry.Status = 'verified-cleanup-needed' }
+      other      { $entry.SourcePackageFullName = 'unrelated' }
+      busy       { $entry.Status = 'installer-running' }
+    }
+    Write-Fixture 'logs\earlier.state.json' ($entry | ConvertTo-Json)
+    $result = Get-PostUpdateTransaction -LogRoot $logRoot -StatusScript $probe
+    $expected = if ($case -eq 'superseded') { $later.Status } else { $entry.Status }
+    Require ($result.Assessment.Status -eq $expected) "Unexpected retry selection: $case"
+  }
+  Remove-Marker 'logs\earlier.state.json'
+  Remove-Marker 'logs\later.state.json'
   # Reproduce an installation whose only usable Node is in WindowsApps.
   $savedPath = $env:PATH
   $runtimeDir = Join-Path $root 'WindowsApps\fixture\app\resources\cua_node\bin'
@@ -125,6 +162,26 @@ try {
   Require ($result.skillUpdate.Status -eq 'current') 'Missing skill update state'
   Require ((Read-Result @{Offline=$true}).skillUpdate.Status -eq 'offline') 'Offline check contacted Git'
   Require (-not(Test-Path -LiteralPath $checkRoot)) 'Default check created a build'
+  Require ((Read-Result @{AutomationApproval='Check'}).status -eq 'automation-not-preapproved') 'Unexpected automation opt-in'
+  $approvalReport = Join-Path $root 'approval.json'
+  Require ((Read-Result @{AutomationApproval='Approve';WhatIf=$true;ReportPath=$approvalReport}).action -eq 'automation-approval-checked') 'WhatIf enabled approval'
+  Require (-not (Test-Path -LiteralPath $approvalReport)) 'WhatIf created a report'
+  Write-Fixture 'existing.json' 'original'
+  $existing = Join-Path $root 'existing.json'
+  foreach ($path in @($existing, (Join-Path $existing 'report.json'))) {
+    $refused = $false
+    try { $null = Read-Result @{AutomationApproval='Approve';ReportPath=$path} } catch { $refused = $true }
+    Require $refused 'Invalid report destination accepted'
+    Require (-not (Test-Path -LiteralPath (Join-Path $root 'approval-write'))) 'Approval ran before report validation'
+    Require ([IO.File]::ReadAllText($existing) -ceq 'original') 'Existing file changed'
+  }
+  Require ((Read-Result @{AutomationApproval='Approve';ReportPath=$approvalReport}).action -eq 'automation-approval-set') 'Explicit automation preference ignored'
+  Require (Test-Path -LiteralPath (Join-Path $root 'approval-write')) 'Approval probe did not run'
+  Require (([IO.File]::ReadAllText($approvalReport) | ConvertFrom-Json).status -eq 'automation-approved') 'Missing approval report'
+  $refused = $false
+  try { $null = Read-Result @{AutomationApproval='Approve';RepairApp=$true} } catch { $refused = $true }
+  Require $refused 'The targeted preference was combined with package repair'
+  Require (-not (Test-Path -LiteralPath (Join-Path $root 'installer-called'))) 'Preference action deployed an app'
   $result = Read-Result @{CheckApp=$true}
   Require ($result.status -eq 'verified-contracts') 'Healthy dry-run rejected'
   Require ((Get-Content -LiteralPath (Join-Path $root 'diagnostic-models') -Raw) -eq 'fixture-new,future-model') 'Live catalog models were lost'
